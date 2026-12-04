@@ -1,5 +1,5 @@
 /**
- * MessageItem v2 — clean, modern message rendering for the AgentOS v2 UI.
+ * MessageItem v4 — clean, modern message rendering for the AgentOS v4 UI.
  */
 
 import React from 'react';
@@ -90,15 +90,20 @@ export function MessageItem({ message }: Props): React.ReactElement {
       const label = providerLabel(message.provider, message.model);
       const elapsed = message.elapsedMs ? fmtElapsed(message.elapsedMs) : '';
 
+      // Left vertical bar instead of full box → much better for long responses
+      // (no nested borders, scales cleanly with content height)
       return (
         <Box
           flexDirection="column"
           marginTop={1}
           marginLeft={1}
-          borderStyle="round"
+          marginBottom={1}
+          paddingLeft={2}
+          borderStyle="single"
           borderColor={color}
-          paddingX={1}
-          paddingY={0}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
         >
           {/* Provider header */}
           <Box marginBottom={1}>

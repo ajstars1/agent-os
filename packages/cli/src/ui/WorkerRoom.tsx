@@ -1,7 +1,7 @@
 /**
- * WorkerRoom — live "office floor" panel showing active AI workers.
+ * WorkerRoom v4 — live Straw Hat-style crew panel showing active AI workers.
  *
- * GenZ-friendly agent names: nova (main), zara, echo, flux, byte, pixel, rio, sol, ash, kai
+ * One Piece-inspired names: luffy (main), zoro, nami, usopp, sanji...
  * Shows only when agents are active; hides 800ms after all are done.
  */
 
@@ -11,11 +11,11 @@ import type { AgentUpdate, AgentStatus } from '@agent-os-core/shared';
 
 // ─── Name registry ────────────────────────────────────────────────────────────
 
-const WORKER_NAMES = ['zara', 'echo', 'flux', 'byte', 'pixel', 'rio', 'sol', 'ash', 'kai', 'lyra'];
+const WORKER_NAMES = ['zoro', 'nami', 'usopp', 'sanji', 'chopper', 'robin', 'franky', 'brook', 'jinbe', 'vivi'];
 const nameCache = new Map<string, string>();
 
 export function resolveAgentName(agentId: string): string {
-  if (agentId === 'main' || agentId === 'orchestrator') return 'nova';
+  if (agentId === 'main' || agentId === 'orchestrator') return 'luffy';
   if (nameCache.has(agentId)) return nameCache.get(agentId)!;
   const idx = nameCache.size % WORKER_NAMES.length;
   const name = WORKER_NAMES[idx] ?? `w${idx}`;
@@ -56,11 +56,12 @@ function useSpinner(): string {
 
 // ─── Single worker row ────────────────────────────────────────────────────────
 
-function WorkerRow({ worker }: { worker: AgentUpdate }): React.ReactElement {
+function WorkerRow({ worker, activityFrame }: { worker: AgentUpdate; activityFrame: string }): React.ReactElement {
   const name = resolveAgentName(worker.agentId);
   const isMain = worker.agentId === 'main' || worker.agentId === 'orchestrator';
   const style = STATUS_STYLE[worker.status];
   const elapsed = fmtMs(worker.elapsedMs);
+  const isActive = worker.status === 'thinking' || worker.status === 'running' || worker.status === 'planning';
 
   // Description shown next to name
   let desc = '';
@@ -73,12 +74,12 @@ function WorkerRow({ worker }: { worker: AgentUpdate }): React.ReactElement {
   }
 
   // Truncate desc to avoid wrapping
-  const maxDesc = 48;
+  const maxDesc = 56;
   if (desc.length > maxDesc) desc = desc.slice(0, maxDesc - 1) + '…';
 
   return (
     <Box>
-      <Text color={style.color}>{style.icon}</Text>
+      <Text color={style.color}>{isActive ? activityFrame : style.icon}</Text>
       <Text> </Text>
       <Text bold={isMain} color={isMain ? 'cyan' : 'white'}>{name.padEnd(6)}</Text>
       <Text dimColor>  </Text>
@@ -141,7 +142,8 @@ export function WorkerRoom({ workers, sessionCostUsd }: Props): React.ReactEleme
         <Text color={borderColor} bold>
           {active.length > 0 ? `${spinner} ` : '  '}
         </Text>
-        <Text color={borderColor} bold>crew</Text>
+        <Text color={borderColor} bold>straw hats</Text>
+        <Text color="gray"> v4</Text>
         {parts.length > 0 && (
           <Text dimColor>{'  ·  '}{parts.join('  ·  ')}</Text>
         )}
@@ -150,7 +152,7 @@ export function WorkerRoom({ workers, sessionCostUsd }: Props): React.ReactEleme
       {/* Worker rows */}
       {list.map((w) => (
         <Box key={w.agentId} marginTop={0} paddingLeft={2}>
-          <WorkerRow worker={w} />
+          <WorkerRow worker={w} activityFrame={spinner} />
         </Box>
       ))}
     </Box>

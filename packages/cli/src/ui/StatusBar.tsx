@@ -1,5 +1,5 @@
 /**
- * StatusBar v2 — minimal bottom bar. WorkerRoom handles live agent state.
+ * StatusBar v4 — minimal bottom bar. WorkerRoom handles live agent state.
  * Shows: cwd when idle · model + spinner when active · skill hints · planning banner.
  */
 

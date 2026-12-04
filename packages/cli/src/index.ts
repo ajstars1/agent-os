@@ -275,10 +275,10 @@ function stopSpin(): void {
 
 // ─── Banner ───────────────────────────────────────────────────────────────────
 
-const LOGO = `   ▗▄▖  ▗▄▄▖  ▗▄▄▖
-  ▐▌ ▐▌▐▌   ▐▌
-  ▐▛▀▜▌▐▌▝▜▌ ▝▀▚▖
-  ▐▌ ▐▌▝▚▄▞▘▗▄▄▞▘`;
+const LOGO = `    ___   ____  _____   _   __ __
+   / _ | / __ \\/ ___/  | | / // /
+  / __ |/ /_/ (__  )   | |/ // /_
+ /_/ |_|\\____/____/    |___//___/`;
 
 function printBanner(opts: {
   projectName: string; model: string; skillCount: number; memoryCount: number; noKeys?: boolean;
@@ -291,6 +291,7 @@ function printBanner(opts: {
   const bold    = (s: string) => `${E}[1m${s}${reset}`;
   const cyan    = (s: string) => `${E}[36m${s}${reset}`;
   const magenta = (s: string) => `${E}[35m${s}${reset}`;
+  const blue    = (s: string) => `${E}[34m${s}${reset}`;
   const white   = (s: string) => `${E}[97m${s}${reset}`;
   const green   = (s: string) => `${E}[32m${s}${reset}`;
   const yellow  = (s: string) => `${E}[33m${s}${reset}`;
@@ -316,6 +317,8 @@ function printBanner(opts: {
   const out = [
     '',
     ...LOGO.split('\n').map((l) => `  ${magenta(l)}`),
+    `  ${bold(white('AgentOS'))} ${cyan('v4')}  ${dim('straw-hat terminal')}`,
+    `  ${dim('captain')}  ${blue('luffy')}    ${dim('crew')}  ${cyan('zoro nami usopp sanji')}`,
     '',
     `  ${dim('project')}  ${bold(white(projectName))}    ${dim('cwd')}  ${dim(cwdShort)}`,
     `  ${dim('model')}    ${cyan(model)}${gitLine}    ${dim('skills')}  ${dim(String(skillCount))}    ${dim('memory')}  ${dim(memoryCount + ' topics')}`,
@@ -349,6 +352,14 @@ async function main(): Promise<void> {
   }
 
   process.env['LOG_LEVEL'] = 'warn';
+
+  // Route all agent/worker logs to a file so they never leak into the Ink UI.
+  // This must be set BEFORE bootstrap() since the logger is created there.
+  if (!process.env['LOG_FILE']) {
+    const { join } = await import('node:path');
+    const { homedir } = await import('node:os');
+    process.env['LOG_FILE'] = join(homedir(), '.agent-os', 'logs', 'aos.log');
+  }
 
   let config;
   try {

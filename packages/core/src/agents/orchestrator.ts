@@ -10,16 +10,17 @@
  * The Orchestrator emits progress events so the caller (engine.ts) can
  * stream status back to the user in real time.
  *
- * Memory isolation:
- * - Workers get instruction only — no shared conversation history.
- * - The Reducer sees all worker outputs, plus the original request.
- * - Significant findings are written to episodic memory by the engine.
+ * Shared workspace:
+ * - Workers still run in isolated context windows.
+ * - Each worker receives a compact shared brief: goal, roster, ownership, and
+ *   completed worker summaries.
+ * - The reducer sees all worker outputs plus the shared workspace ledger.
  */
 
 import type { ClaudeClient } from '../llm/claude.js';
 import type { GeminiClient, GeminiVariant } from '../llm/gemini.js';
 import type { EpisodicStore } from '../memory/episodic-store.js';
-import type { Logger } from '@agent-os-core/shared';
+import type { AgentRunStatus, Logger } from '@agent-os-core/shared';
 import type { ToolRegistry } from '../tools/registry.js';
 import { WorkerAgent } from './worker.js';
 import type { WorkerResult } from './worker.js';
@@ -27,6 +28,7 @@ import type { TaskType } from './task-queue.js';
 import { ResearchAgent } from './specialists/research.js';
 import { CodeAgent } from './specialists/code.js';
 import { PlannerAgent } from './specialists/planner.js';
+import { SharedWorkspace } from './shared-workspace.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -44,14 +46,15 @@ export interface OrchestratorEvent {
   workerType?: TaskType;
   workerIndex?: number;
   result?: string;
+  status?: AgentRunStatus;
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
 
 const CLASSIFY_PROMPT = `Classify this user request. Return ONLY one word: "simple" or "complex".
 
-simple = a single focused question, one piece of code, one explanation, quick lookup.
-complex = requires research + code + planning, multiple distinct sub-topics, a project/feature build, "build me X from scratch", needs several expert perspectives.
+simple = a single focused question, one small code change, one explanation, quick lookup.
+complex = requires research + code + planning, multiple distinct sub-topics, a project/feature build, "build me X from scratch", needs several expert perspectives, or asks to improve how AgentOS itself works.
 
 Request: `;
 
@@ -64,9 +67,12 @@ Available agent types and when to use them:
 - general: anything that doesn't fit the above
 
 Rules:
-- Max 4 sub-tasks. Do NOT add tasks just to fill the count.
+- Max 6 sub-tasks. Do NOT add tasks just to fill the count.
 - Each instruction must be self-contained — the worker has no context other than what you write here.
+- Split independent work that can run in parallel; keep tightly coupled work together.
+- Assign each worker a clear ownership boundary: files/modules/topics in scope and out of scope.
 - Write instructions as direct imperatives: "Explain X", "Write Y that does Z", "Create a plan for A".
+- Never write "based on other workers' findings" — workers cannot rely on future results.
 - For codebase-related tasks (reading files, exploring packages, understanding project structure), always use "code" type, never "research".
 - Return ONLY valid JSON. No markdown, no explanation.
 
@@ -88,6 +94,9 @@ Rules:
 Original user request:
 {REQUEST}
 
+Shared workspace:
+{WORKSPACE}
+
 Worker outputs:
 {OUTPUTS}
 
@@ -96,7 +105,7 @@ Synthesize into a complete response:`;
 // ── Orchestrator ──────────────────────────────────────────────────────────────
 
 export class Orchestrator {
-  private static readonly MAX_CONCURRENCY = 3;
+  private static readonly MAX_CONCURRENCY = 4;
 
   constructor(
     private readonly claude: ClaudeClient | null,
@@ -128,34 +137,72 @@ export class Orchestrator {
       yield { type: 'done', result: '' };
       return;
     }
-    yield { type: 'decomposed', taskCount: subTasks.length };
+
+    const workspace = new SharedWorkspace(userMessage, subTasks);
+    yield {
+      type: 'decomposed',
+      taskCount: subTasks.length,
+      status: workspace.toStatus('decomposed', `Opened office room with ${subTasks.length} worker${subTasks.length === 1 ? '' : 's'}`),
+    };
 
     // ── Step 3: Dispatch (bounded parallel) ──────────────────────────────────
     const results: WorkerResult[] = [];
     const chunks = this.chunk(subTasks, Orchestrator.MAX_CONCURRENCY);
 
-    let workerIndex = 0;
+    let nextWorkerIndex = 0;
     for (const batch of chunks) {
+      const batchEntries = batch.map((task) => {
+        const workerIndex = nextWorkerIndex;
+        nextWorkerIndex++;
+        return {
+          task,
+          workerIndex,
+          workerId: workspace.workerIdAt(workerIndex) ?? `w${workerIndex + 1}-${task.type}`,
+        };
+      });
+
       // Signal starts for this batch
-      for (const task of batch) {
-        yield { type: 'worker_start', workerType: task.type, workerIndex };
-        workerIndex++;
+      for (const entry of batchEntries) {
+        workspace.markRunning(entry.workerId);
+        yield {
+          type: 'worker_start',
+          workerType: entry.task.type,
+          workerIndex: entry.workerIndex,
+          status: workspace.toStatus('running', `Worker ${entry.workerIndex + 1} started: ${entry.task.type}`),
+        };
       }
 
       // Run batch in parallel — route to specialist agents where available
       const batchResults = await Promise.all(
-        batch.map((task) => this.runTask(task, preferredProvider)),
+        batchEntries.map((entry) =>
+          this.runTask(
+            entry.task,
+            workspace.briefFor(entry.workerId),
+            preferredProvider,
+          ),
+        ),
       );
 
-      for (const res of batchResults) {
+      for (let i = 0; i < batchResults.length; i++) {
+        const res = batchResults[i]!;
+        const entry = batchEntries[i]!;
+        workspace.recordResult(entry.workerId, res);
         results.push(res);
-        yield { type: 'worker_done', workerType: res.type };
+        yield {
+          type: 'worker_done',
+          workerType: res.type,
+          workerIndex: entry.workerIndex,
+          status: workspace.toStatus('running', `Worker ${entry.workerIndex + 1} ${res.partial ? 'failed' : 'finished'}: ${res.type}`),
+        };
       }
     }
 
     // ── Step 4: Reduce ───────────────────────────────────────────────────────
-    yield { type: 'reducing' };
-    const synthesized = await this.reduce(userMessage, results, preferredProvider);
+    yield {
+      type: 'reducing',
+      status: workspace.toStatus('reducing', 'Workers are back; synthesizing results'),
+    };
+    const synthesized = await this.reduce(userMessage, results, preferredProvider, workspace);
 
     // ── Side-effect: write to episodic memory if result is substantial ───────
     if (synthesized.length > 200 && this.episodicStore) {
@@ -169,12 +216,16 @@ export class Orchestrator {
       });
     }
 
-    yield { type: 'done', result: synthesized };
+    yield {
+      type: 'done',
+      result: synthesized,
+      status: workspace.toStatus('done', 'Office room wrapped up'),
+    };
   }
 
   // ── Task runner — routes to specialist or generic worker ───────────────────
 
-  private async runTask(task: SubTask, preferredProvider?: 'claude' | 'gemini'): Promise<WorkerResult> {
+  private async runTask(task: SubTask, instruction: string, preferredProvider?: 'claude' | 'gemini'): Promise<WorkerResult> {
     const start = Date.now();
 
     try {
@@ -187,23 +238,23 @@ export class Orchestrator {
           { type: task.type, preferredProvider },
           this.claude, this.gemini, this.tools, this.logger,
         );
-        return worker.run(task.instruction);
+        return worker.run(instruction);
       }
 
       // Auto mode: use specialist agents with optimised per-type routing
       if (task.type === 'research' && this.gemini) {
         const agent = new ResearchAgent(this.gemini, this.logger);
-        output = await agent.run(task.instruction);
+        output = await agent.run(instruction);
       } else if (task.type === 'code') {
         const agent = new CodeAgent(this.claude, this.gemini, this.tools, this.logger, preferredProvider);
-        output = await agent.run(task.instruction);
+        output = await agent.run(instruction);
       } else if (task.type === 'plan') {
         const agent = new PlannerAgent(this.gemini, this.claude, this.tools, this.logger, preferredProvider);
-        output = await agent.run(task.instruction);
+        output = await agent.run(instruction);
       } else {
         // General or fallback — generic worker
         const worker = new WorkerAgent({ type: task.type }, this.claude, this.gemini, this.tools, this.logger);
-        return worker.run(task.instruction);
+        return worker.run(instruction);
       }
 
       return {
@@ -251,7 +302,7 @@ export class Orchestrator {
 
       return parsed.tasks
         .filter((t) => t && typeof t.type === 'string' && typeof t.instruction === 'string')
-        .slice(0, 4)
+        .slice(0, 6)
         .map((t) => ({
           type: (['research', 'code', 'plan', 'general'] as const).includes(t.type as TaskType)
             ? (t.type as TaskType)
@@ -264,13 +315,14 @@ export class Orchestrator {
     }
   }
 
-  private async reduce(originalRequest: string, results: WorkerResult[], preferredProvider?: 'claude' | 'gemini'): Promise<string> {
+  private async reduce(originalRequest: string, results: WorkerResult[], preferredProvider?: 'claude' | 'gemini', workspace?: SharedWorkspace): Promise<string> {
     const outputsBlock = results
       .map((r, i) => `### Worker ${i + 1} (${r.type})\n${r.output}`)
       .join('\n\n');
 
     const prompt = REDUCE_PROMPT
       .replace('{REQUEST}', originalRequest.slice(0, 600))
+      .replace('{WORKSPACE}', workspace?.reducerContext() ?? '(no shared workspace)')
       .replace('{OUTPUTS}', outputsBlock);
 
     const synthesized = await this.streamText(prompt, '', preferredProvider);

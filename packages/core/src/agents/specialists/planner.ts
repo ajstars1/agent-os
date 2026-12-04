@@ -3,6 +3,7 @@ import type { GeminiClient } from '../../llm/gemini.js';
 import type { Logger } from '@agent-os-core/shared';
 import type { ToolRegistry } from '../../tools/registry.js';
 import { ToolExecutor } from '../tool-executor.js';
+import { getWorkerTools } from '../tool-policy.js';
 
 const SYSTEM_PROMPT = `You are a software architect and planning specialist for AgentOS. Your role is to explore the codebase and design implementation plans.
 
@@ -59,10 +60,8 @@ export class PlannerAgent {
     if (!this.executor) return '[No LLM provider configured for Planning]';
 
     try {
-      // Restrict to read-only tools
-      const readOnlyTools = this.tools.getTools().filter(t => 
-        ['read_file', 'glob', 'grep', 'ls', 'bash', 'web_fetch'].includes(t.name)
-      );
+      // Restrict to read-only tools at runtime, not only by prompt.
+      const readOnlyTools = getWorkerTools('plan', this.tools.getTools());
       
       const output = await this.executor.runLoopAndReturnString(
         SYSTEM_PROMPT,

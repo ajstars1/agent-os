@@ -64,6 +64,14 @@ export class SQLiteMemoryStore implements IMemoryStore {
       );
       CREATE INDEX IF NOT EXISTS idx_msg ON messages(conversation_id, created_at);
     `);
+
+    const conversationColumns = this.db
+      .prepare<[], { name: string }>('PRAGMA table_info(conversations)')
+      .all()
+      .map((column) => column.name);
+    if (!conversationColumns.includes('title')) {
+      this.db.exec('ALTER TABLE conversations ADD COLUMN title TEXT');
+    }
   }
 
   getOrCreateConversation(channel: ChannelType, channelId: string): Conversation {

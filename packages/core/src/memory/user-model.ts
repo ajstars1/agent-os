@@ -29,6 +29,13 @@ export interface UserModelEntry {
   value: string;
 }
 
+export type UserModelTextGenerator = (prompt: string) => Promise<string>;
+
+export interface UserModelExtractionOptions {
+  anthropicKey?: string;
+  generateText?: UserModelTextGenerator;
+}
+
 // ─── File paths ───────────────────────────────────────────────────────────────
 
 function userMdPath(): string {
@@ -108,7 +115,12 @@ export function removeUserFact(keySubstring: string): boolean {
 }
 
 function writeUserModel(content: string): void {
-  writeFileSync(userMdPath(), content, 'utf-8');
+  // Disk-full / permission errors must not crash the conversation
+  try {
+    writeFileSync(userMdPath(), content, 'utf-8');
+  } catch {
+    // Silently skip — user-model is a soft enrichment; the chat continues.
+  }
 }
 
 // ─── System prompt injection ──────────────────────────────────────────────────
@@ -135,10 +147,12 @@ export async function extractAndUpdateUserModel(
   userMessage: string,
   assistantResponse: string,
   logger: Logger,
-  anthropicKey?: string,
+  options: UserModelExtractionOptions | string = {},
 ): Promise<void> {
-  const apiKey = anthropicKey ?? process.env['ANTHROPIC_API_KEY'];
-  if (!apiKey) return;
+  const normalized: UserModelExtractionOptions =
+    typeof options === 'string' ? { anthropicKey: options } : options;
+  const apiKey = normalized.anthropicKey ?? process.env['ANTHROPIC_API_KEY'];
+  if (!normalized.generateText && !apiKey) return;
 
   // Skip short exchanges — not enough signal
   if (userMessage.length + assistantResponse.length < 200) return;
@@ -185,14 +199,19 @@ Rules:
 - Never output more than 2 ADD blocks`;
 
   try {
-    const { default: Anthropic } = await import('@anthropic-ai/sdk');
-    const client = new Anthropic({ apiKey });
-    const msg = await client.messages.create({
-      model: 'claude-haiku-4-5',
-      max_tokens: 200,
-      messages: [{ role: 'user', content: prompt }],
-    });
-    const text = msg.content.find((c) => c.type === 'text')?.text ?? '';
+    let text: string;
+    if (normalized.generateText) {
+      text = await normalized.generateText(prompt);
+    } else {
+      const { default: Anthropic } = await import('@anthropic-ai/sdk');
+      const client = new Anthropic({ apiKey });
+      const msg = await client.messages.create({
+        model: 'claude-haiku-4-5',
+        max_tokens: 200,
+        messages: [{ role: 'user', content: prompt }],
+      });
+      text = msg.content.find((c) => c.type === 'text')?.text ?? '';
+    }
 
     if (text.trim() === 'NOTHING') return;
 

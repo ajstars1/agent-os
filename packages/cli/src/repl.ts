@@ -93,10 +93,10 @@ function saveHistory(lines: string[]): void {
 
 // ─── Welcome banner ───────────────────────────────────────────────────────────
 
-const LOGO = `   ▗▄▖  ▗▄▄▖  ▗▄▄▖
-  ▐▌ ▐▌▐▌   ▐▌
-  ▐▛▀▜▌▐▌▝▜▌ ▝▀▚▖
-  ▐▌ ▐▌▝▚▄▞▘▗▄▄▞▘`;
+const LOGO = `    ___   ____  _____   _   __ __
+   / _ | / __ \\/ ___/  | | / // /
+  / __ |/ /_/ (__  )   | |/ // /_
+ /_/ |_|\\____/____/    |___//___/`;
 
 function welcomeBanner(opts: {
   cwd: string; model: string; skillCount: number;
@@ -113,6 +113,9 @@ function welcomeBanner(opts: {
     .join('\n');
 
   const meta = [
+    `  ${white('AgentOS')} ${cyan('v4')}  ${dim('straw-hat terminal')}`,
+    `  ${gray('captain')}  ${cyan('luffy')}    ${gray('crew')}  ${white('zoro nami usopp sanji')}`,
+    '',
     `  ${gray('project')}  ${white(projectName)}    ${gray('cwd')}  ${dim(cwdShort)}`,
     `  ${gray('model')}    ${cyan(model)}    ${gray('skills')}  ${dim(String(skillCount))}    ${gray('memory')}  ${dim(String(memoryCount) + ' topics')}`,
   ].join('\n');

@@ -37,7 +37,7 @@ import type { GeminiClient, GeminiVariant } from './llm/gemini.js';
 import type { LLMRouter, RoutedProvider } from './llm/router.js';
 import type { OpenRouterClient } from './llm/openrouter.js';
 import type { OllamaClient } from './llm/ollama.js';
-import type { UnifiedMessage } from './llm/base.js';
+import type { LLMClient, UnifiedMessage } from './llm/base.js';
 import type { Logger } from '@agent-os-core/shared';
 import type { AgentProfile } from './agents/types.js';
 import type { HAMRetriever } from './memory/retriever.js';
@@ -102,6 +102,9 @@ export interface EngineInput {
   agentProfile?: AgentProfile;
   /** Enable Gemini Google Search grounding for this request. */
   useSearch?: boolean;
+  /** True when this message is a skill invocation. Skips multi-agent orchestration
+   *  since skills are already focused, structured prompts. */
+  isSkillInvocation?: boolean;
 }
 
 export class AgentEngine {
@@ -667,6 +670,9 @@ Use when you have 2-10 independent tasks that can run concurrently.`,
       : 'claude';
     yield { type: 'provider', provider, model: resolvedModel };
 
+    const generateBackgroundText = this.createBackgroundTextGenerator(provider, orModel, olModel);
+    const backgroundAnthropicKey = provider === 'claude' ? this.config.ANTHROPIC_API_KEY : undefined;
+
     // Ensure conversation row exists before inserting messages (web route passes a bare UUID)
     this.memory.ensureConversation(input.conversationId);
 
@@ -770,8 +776,12 @@ When working with files:
       : undefined;
 
     let orchestratorHandled = false;
-    if (cleanedMessage.length > 40 && !input.agentProfile) {
+    if (cleanedMessage.length > 40 && !input.agentProfile && !input.isSkillInvocation) {
       for await (const event of this._orchestrator.run(cleanedMessage, input.conversationId, userModelChoice)) {
+        if (event.status) {
+          yield { type: 'agent_status', content: event.status.message, agentStatus: event.status };
+        }
+
         if (event.type === 'classified') {
           if (event.complexity === 'simple') {
             // Fall through to standard single-agent path
@@ -886,7 +896,10 @@ When working with files:
         fullResponse,
         history.length,
         this.logger,
-        this.config.ANTHROPIC_API_KEY,
+        {
+          ...(generateBackgroundText ? { generateText: generateBackgroundText } : {}),
+          ...(backgroundAnthropicKey ? { anthropicKey: backgroundAnthropicKey } : {}),
+        },
       );
     }
 
@@ -911,15 +924,17 @@ When working with files:
     this._hooks.fire('responseDone', { message: fullResponse }).catch(() => {});
 
     // ── USER.md async extraction (non-blocking) ────────────────────────────
-    if (fullResponse && this.config.ANTHROPIC_API_KEY) {
-      extractAndUpdateUserModel(cleanedMessage, fullResponse, this.logger, this.config.ANTHROPIC_API_KEY)
-        .catch(() => {});
+    if (fullResponse && (generateBackgroundText || backgroundAnthropicKey)) {
+      extractAndUpdateUserModel(cleanedMessage, fullResponse, this.logger, {
+        ...(generateBackgroundText ? { generateText: (prompt: string) => generateBackgroundText(prompt) } : {}),
+        ...(backgroundAnthropicKey ? { anthropicKey: backgroundAnthropicKey } : {}),
+      }).catch(() => {});
     }
 
     // ── Skill curator idle check ───────────────────────────────────────────
-    if (shouldRunCurator(Date.now() - 3 * 60 * 60 * 1000)) { // if last activity > 3h ago
+    if (provider === 'claude' && backgroundAnthropicKey && shouldRunCurator(Date.now() - 3 * 60 * 60 * 1000)) { // if last activity > 3h ago
       runCurator({
-        anthropicKey: this.config.ANTHROPIC_API_KEY,
+        anthropicKey: backgroundAnthropicKey,
         logger: this.logger,
       }).catch(() => {});
     }
@@ -958,7 +973,41 @@ When working with files:
       .slice(0, 6);
   }
 
+  private getClientForProvider(provider: RoutedProvider): LLMClient | null {
+    if (provider === 'gemini') return this.gemini;
+    if (provider === 'openrouter') return this.openrouter;
+    if (provider === 'ollama') return this.ollama;
+    return this.claude;
+  }
 
+  private createBackgroundTextGenerator(
+    provider: RoutedProvider,
+    orModel?: string,
+    olModel?: string,
+  ): ((prompt: string, systemPrompt?: string) => Promise<string>) | undefined {
+    const client = this.getClientForProvider(provider);
+    if (!client) return undefined;
+
+    return async (prompt: string, systemPrompt = ''): Promise<string> => {
+      const options: Record<string, unknown> = {};
+      if (provider === 'gemini') options.variant = 'flash-lite';
+      if (provider === 'openrouter' && orModel) options.orModel = orModel;
+      if (provider === 'ollama' && olModel) options.olModel = olModel;
+
+      let text = '';
+      for await (const chunk of client.stream(
+        [{ role: 'user', content: prompt }],
+        systemPrompt,
+        [],
+        options,
+      )) {
+        if (chunk.type === 'text' && chunk.content) {
+          text += chunk.content;
+        }
+      }
+      return text.trim();
+    };
+  }
 
   private async *geminiStream(
     conversationId: string,

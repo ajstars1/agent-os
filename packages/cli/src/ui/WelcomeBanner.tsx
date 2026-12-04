@@ -3,10 +3,10 @@ import { Box, Text } from 'ink';
 import { homedir } from 'node:os';
 import { execSync } from 'node:child_process';
 
-const LOGO = `   ▗▄▖  ▗▄▄▖  ▗▄▄▖
-  ▐▌ ▐▌▐▌   ▐▌
-  ▐▛▀▜▌▐▌▝▜▌ ▝▀▚▖
-  ▐▌ ▐▌▝▚▄▞▘▗▄▄▞▘`;
+const LOGO = `    ___   ____  _____   _   __ __
+   / _ | / __ \\/ ___/  | | / // /
+  / __ |/ /_/ (__  )   | |/ // /_
+ /_/ |_|\\____/____/    |___//___/`;
 
 interface GitInfo {
   branch: string;
@@ -43,14 +43,27 @@ export function WelcomeBanner({ projectName, model, skillCount, memoryCount }: P
   const git = getGitInfo();
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor="magenta" padding={1} paddingX={2} marginBottom={1}>
+    <Box flexDirection="column" borderStyle="round" borderColor="cyan" padding={1} paddingX={2} marginBottom={1}>
+      <Box justifyContent="center" marginBottom={1}>
+        <Text bold color="white">AgentOS </Text>
+        <Text bold color="cyan">v4</Text>
+        <Text color="gray">  straw-hat terminal</Text>
+      </Box>
+
       {/* Logo */}
       <Box justifyContent="center" marginBottom={1}>
         <Box flexDirection="column">
           {LOGO.split('\n').map((line, i) => (
-            <Text key={i} color="magenta" bold>{line}</Text>
+            <Text key={i} color="cyan" bold>{line}</Text>
           ))}
         </Box>
+      </Box>
+
+      <Box justifyContent="center" marginBottom={1}>
+        <Text dimColor>{'captain '}</Text>
+        <Text color="cyan">luffy</Text>
+        <Text dimColor>{'  |  crew '}</Text>
+        <Text color="white">zoro nami usopp sanji</Text>
       </Box>
 
       {/* Metadata row 1: project + cwd */}

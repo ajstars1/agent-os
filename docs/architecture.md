@@ -209,9 +209,9 @@ When a tool executor determines that user approval is needed, it does not execut
 }
 ```
 
-The CLI intercepts this chunk and renders `PermissionPrompt`. The engine awaits the `PermissionCallback` promise. When the user decides, the callback resolves with `'allow' | 'always' | 'deny'` and execution continues or is cancelled.
+The CLI intercepts this chunk and renders `PermissionPrompt`. The engine awaits the `PermissionCallback` promise. When the user decides, the callback resolves with `'allow' | 'remember' | 'always' | 'deny'` and execution continues or is cancelled.
 
-`always` decisions are stored in a `Set<string>` on the engine instance for the session lifetime.
+`remember` decisions are stored by exact request key, while `always` decisions are stored by tool name. Both caches live in memory for the session lifetime.
 
 ---
 

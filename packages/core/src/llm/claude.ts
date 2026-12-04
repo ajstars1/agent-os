@@ -4,14 +4,27 @@ import type { StreamChunk, ToolDefinition, ToolCall } from '@agent-os-core/share
 import type { LLMClient, UnifiedMessage } from './base.js';
 import { withRetry } from '../utils/retry.js';
 import { estimateCost, formatCost } from './usage.js';
+import { claudeOAuthHeaders, type ClaudeAuth } from './claude-code-auth.js';
 
 const CLAUDE_MODEL = 'claude-sonnet-4-6';
 
 export class ClaudeClient implements LLMClient {
   private readonly client: Anthropic;
 
-  constructor(apiKey?: string) {
-    this.client = new Anthropic(apiKey ? { apiKey } : {});
+  constructor(auth?: string | ClaudeAuth | null) {
+    if (typeof auth === 'string') {
+      this.client = new Anthropic({ apiKey: auth });
+    } else if (auth?.type === 'oauth') {
+      this.client = new Anthropic({
+        apiKey: null,
+        authToken: auth.value,
+        defaultHeaders: claudeOAuthHeaders(),
+      });
+    } else if (auth?.type === 'apiKey') {
+      this.client = new Anthropic({ apiKey: auth.value });
+    } else {
+      this.client = new Anthropic({});
+    }
   }
 
   async *stream(

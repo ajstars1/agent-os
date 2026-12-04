@@ -4,6 +4,7 @@ import type { Logger } from '@agent-os-core/shared';
 import type { ToolRegistry } from '../../tools/registry.js';
 import { ToolExecutor } from '../tool-executor.js';
 import type { UnifiedMessage } from '../../llm/base.js';
+import { getBlockedWorkerToolNames, getWorkerTools } from '../tool-policy.js';
 
 function buildSystemPrompt(): string {
   return `You are a high-performance Software Engineer Agent for AgentOS, operating autonomously.
@@ -53,9 +54,13 @@ export class CodeAgent {
     const start = Date.now();
     try {
       const output = await this.executor.runLoopAndReturnString(
-        buildSystemPrompt(),
+        `${buildSystemPrompt()}
+
+Tool policy:
+- Recursive delegation is disabled in specialist workers: ${getBlockedWorkerToolNames().join(', ')}.
+- Use your own tools directly and report blockers instead of spawning more agents.`,
         [{ role: 'user', content: instruction }],
-        this.tools.getTools(),
+        getWorkerTools('code', this.tools.getTools()),
         this.preferredProvider === 'gemini' ? { variant: 'pro' } : {}
       );
       

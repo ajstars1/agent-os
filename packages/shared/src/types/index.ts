@@ -117,7 +117,7 @@ export interface StreamChunk {
   agentUpdate?: AgentUpdate;
 }
 
-export type PermissionDecision = 'allow' | 'always' | 'deny';
+export type PermissionDecision = 'allow' | 'remember' | 'always' | 'deny';
 export type PermissionCallback = (toolName: string, input: Record<string, unknown>) => Promise<PermissionDecision>;
 
 export interface ToolDefinition {

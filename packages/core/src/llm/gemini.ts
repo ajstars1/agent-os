@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import type { StreamChunk } from '@agent-os-core/shared';
+import type { StreamChunk, ToolCall } from '@agent-os-core/shared';
 import type { LLMClient, UnifiedMessage } from './base.js';
 
 export type GeminiVariant =
@@ -21,6 +21,53 @@ export type GeminiMessage = {
   role: 'user' | 'model';
   parts: Array<{ text: string }>;
 };
+
+type GeminiPart = {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  functionCall?: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  };
+  functionResponse?: {
+    id?: string;
+    name?: string;
+    response?: Record<string, unknown>;
+  };
+};
+
+export function toGeminiContents(messages: UnifiedMessage[]): Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> {
+  return messages.map((m) => {
+    const role = m.role === 'assistant' ? 'model' : 'user';
+    if (typeof m.content === 'string') {
+      return { role, parts: [{ text: m.content }] };
+    }
+    return {
+      role,
+      parts: m.content.map((c): GeminiPart => {
+        if (c.type === 'text') return { text: c.text };
+        if (c.type === 'tool_call') {
+          return {
+            functionCall: { id: c.id, name: c.name, args: c.input },
+            ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}),
+          };
+        }
+        if (c.type === 'tool_result') {
+          return {
+            functionResponse: {
+              id: c.toolCallId,
+              name: c.name,
+              response: c.isError ? { error: c.content } : { output: c.content },
+            },
+          };
+        }
+        return { text: '' };
+      }),
+    };
+  });
+}
 
 export class GeminiClient implements LLMClient {
   private readonly ai: GoogleGenAI;
@@ -54,27 +101,12 @@ export class GeminiClient implements LLMClient {
 
     const stream = await this.ai.models.generateContentStream({
       model: modelId,
-      contents: messages.map((m) => {
-        const role = m.role === 'assistant' ? 'model' : 'user';
-        if (typeof m.content === 'string') {
-          return { role, parts: [{ text: m.content }] };
-        }
-        return {
-          role,
-          parts: m.content.map(c => {
-            if (c.type === 'text') return { text: c.text };
-            if (c.type === 'tool_call') return { functionCall: { name: c.name, args: c.input } };
-            if (c.type === 'tool_result') return { functionResponse: { name: c.name, response: { content: c.content } } };
-            return { text: '' };
-          }) as any
-        };
-      }),
+      contents: toGeminiContents(messages) as any,
       config: {
         systemInstruction: systemPrompt,
         tools: geminiTools.length > 0 ? geminiTools : undefined,
-        // Disable thinking when tools are present — thinking models attach
-        // thought_signatures to functionCall parts that must be replayed in
-        // history; since we strip them, disable thinking to avoid the error.
+        // Keep tool loops fast. We still preserve thoughtSignature when Gemini
+        // returns it because Gemini 3 may require replay even with budget 0.
         ...(geminiTools.length > 0 ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
       },
     });
@@ -83,23 +115,22 @@ export class GeminiClient implements LLMClient {
 
     for await (const chunk of stream) {
       // Thinking parts and function calls
-      const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+      const parts = (chunk.candidates?.[0]?.content?.parts ?? []) as GeminiPart[];
       for (const part of parts) {
-        const raw = part as { text?: string; thought?: boolean; functionCall?: { name: string; args: any } };
-        if (raw.thought && raw.text) {
-          yield { type: 'thinking', content: raw.text };
-        } else if (raw.functionCall) {
-          const tc: import('@agent-os-core/shared').ToolCall = {
-            id: `call_${Math.random().toString(36).slice(2, 11)}`,
-            name: raw.functionCall.name,
-            input: raw.functionCall.args as Record<string, unknown>
+        if (part.thought && part.text) {
+          yield { type: 'thinking', content: part.text };
+        } else if (part.functionCall?.name) {
+          const tc: ToolCall = {
+            id: part.functionCall.id ?? `call_${Math.random().toString(36).slice(2, 11)}`,
+            name: part.functionCall.name,
+            input: part.functionCall.args ?? {},
+            thoughtSignature: part.thoughtSignature,
           };
           yield { type: 'tool_call', toolCall: tc };
+        } else if (part.text) {
+          yield { type: 'text', content: part.text };
         }
       }
-
-      // Normal text
-      if (chunk.text) yield { type: 'text', content: chunk.text };
 
       lastResponse = chunk;
     }

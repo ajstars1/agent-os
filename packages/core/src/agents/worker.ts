@@ -18,6 +18,7 @@ import type { TaskType } from './task-queue.js';
 import type { Logger } from '@agent-os-core/shared';
 import { ToolExecutor } from './tool-executor.js';
 import type { ToolRegistry } from '../tools/registry.js';
+import { getBlockedWorkerToolNames, getWorkerTools } from './tool-policy.js';
 
 export interface WorkerConfig {
   type: TaskType;
@@ -129,11 +130,17 @@ export class WorkerAgent {
     if (!this.executor) return '[No LLM provider configured for Worker]';
 
     const options = this.config.preferredProvider === 'gemini' ? { variant: 'flash' } : {};
+    const toolDefs = getWorkerTools(type, this.tools.getTools());
+    const scopedSystemPrompt = `${systemPrompt}
+
+Tool policy:
+- Your available tools are scoped for this worker type.
+- Recursive delegation is disabled here: ${getBlockedWorkerToolNames().join(', ')}.`;
     
     return this.executor.runLoopAndReturnString(
-      systemPrompt,
+      scopedSystemPrompt,
       [{ role: 'user', content: instruction }],
-      this.tools.getTools(),
+      toolDefs,
       options
     );
   }

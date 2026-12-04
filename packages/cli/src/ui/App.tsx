@@ -1,19 +1,19 @@
 /**
- * AgentOS CLI — v2 UI
+ * AgentOS CLI — v4 UI
  *
  * Design principles:
  *  - Breathing room: generous margins, no visual clutter
  *  - The WorkerRoom panel shows live agent activity during responses
  *  - Tool calls appear as compact completed events in message history
  *  - Provider colour-coding: claude=blue, gemini=green, openrouter=yellow, ollama=magenta
- *  - GenZ agent names: nova (main), zara, echo, flux, byte...
+ *  - Straw Hat crew names: luffy (main), zoro, nami, usopp, sanji...
  */
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { Box, Text, useApp, useInput, Static } from 'ink';
 import type { AgentEngine, SkillLoader, TieredStore, HAMCompressor, AgentLoader } from '@agent-os-core/core';
 import { setPermissionCallback } from '@agent-os-core/core';
-import type { AgentUpdate, LLMProvider, PermissionDecision } from '@agent-os-core/shared';
+import type { AgentRunStatus, AgentUpdate, LLMProvider, PermissionDecision } from '@agent-os-core/shared';
 import { isCommand, handleCommand, type CommandContext } from '../commands/index.js';
 import { PromptInput } from './PromptInput.js';
 import { PermissionPrompt } from './PermissionPrompt.js';
@@ -73,6 +73,56 @@ function resultPreview(content: string): string {
   return t.length > 60 ? t.slice(0, 57) + '…' : t;
 }
 
+function phaseToAgentStatus(phase: AgentRunStatus['phase']): AgentUpdate['status'] {
+  if (phase === 'done') return 'done';
+  if (phase === 'reducing' || phase === 'decomposed') return 'planning';
+  return 'thinking';
+}
+
+function lifecycleToAgentStatus(status: AgentRunStatus['workers'][number]['status']): AgentUpdate['status'] {
+  if (status === 'queued') return 'waiting';
+  if (status === 'running') return 'running';
+  if (status === 'done') return 'done';
+  return 'error';
+}
+
+function runStatusToWorkers(runStatus: AgentRunStatus): Map<string, AgentUpdate> {
+  const now = Date.now();
+  const total = Math.max(runStatus.totalCount, 1);
+  const completed = runStatus.completedCount + runStatus.failedCount;
+  const firstStartedAt = runStatus.workers
+    .map((worker) => worker.startedAt)
+    .filter((startedAt): startedAt is number => typeof startedAt === 'number')
+    .sort((a, b) => a - b)[0];
+
+  const next = new Map<string, AgentUpdate>();
+  next.set('orchestrator', {
+    agentId: 'orchestrator',
+    label: 'orchestrator',
+    status: phaseToAgentStatus(runStatus.phase),
+    task: runStatus.message,
+    note: runStatus.message,
+    iteration: completed,
+    maxIterations: total,
+    elapsedMs: firstStartedAt ? now - firstStartedAt : 0,
+  });
+
+  for (const worker of runStatus.workers) {
+    next.set(worker.id, {
+      agentId: worker.id,
+      label: worker.label,
+      status: lifecycleToAgentStatus(worker.status),
+      task: `${worker.label} · ${worker.type}`,
+      note: worker.summary,
+      iteration: completed,
+      maxIterations: total,
+      elapsedMs: worker.durationMs ?? (worker.startedAt ? now - worker.startedAt : 0),
+    });
+  }
+
+  return next;
+}
+
 // ─── App ──────────────────────────────────────────────────────────────────────
 
 export function App({
@@ -97,11 +147,12 @@ export function App({
   const [thinkingText, setThinkingText] = useState('');
   const [activeTools, setActiveTools] = useState<ActiveTool[]>([]);
 
-  // v2: live worker map (agentId → AgentUpdate)
+  // v4: live worker map (agentId → AgentUpdate)
   const [agentWorkers, setAgentWorkers] = useState<Map<string, AgentUpdate>>(new Map());
   const workerClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [status, setStatus] = useState<'idle' | 'thinking' | 'streaming'>('idle');
+  const [liveStatus, setLiveStatus] = useState<string>('');
   const [provider, setProvider] = useState('claude');
   const [resolvedModel, setResolvedModel] = useState('');
   const [tokenStats, setTokenStats] = useState({ input: 0, output: 0, elapsed: 0 });
@@ -174,11 +225,23 @@ export function App({
   }, []);
 
   const updateWorker = useCallback((update: AgentUpdate) => {
+    if (workerClearTimer.current) {
+      clearTimeout(workerClearTimer.current);
+      workerClearTimer.current = null;
+    }
     setAgentWorkers((prev) => {
       const next = new Map(prev);
       next.set(update.agentId, update);
       return next;
     });
+  }, []);
+
+  const replaceWorkersFromRunStatus = useCallback((runStatus: AgentRunStatus) => {
+    if (workerClearTimer.current) {
+      clearTimeout(workerClearTimer.current);
+      workerClearTimer.current = null;
+    }
+    setAgentWorkers(runStatusToWorkers(runStatus));
   }, []);
 
   // Skill suggestions for status bar
@@ -217,6 +280,14 @@ export function App({
 
       case 'agent_update':
         if (chunk.agentUpdate) updateWorker(chunk.agentUpdate);
+        break;
+
+      case 'agent_status':
+        if (chunk.agentStatus) {
+          setStatus('thinking');
+          setLiveStatus('');
+          replaceWorkersFromRunStatus(chunk.agentStatus);
+        }
         break;
 
       case 'tool_call':
@@ -258,7 +329,8 @@ export function App({
         break;
 
       case 'status':
-        if (chunk.content) addMessage({ type: 'status', text: chunk.content });
+        // Ephemeral — show live, never commit to history
+        if (chunk.content) setLiveStatus(chunk.content);
         break;
 
       case 'memory_saved':
@@ -268,7 +340,7 @@ export function App({
       case 'done':
         break;
     }
-  }, [addMessage, updateWorker]);
+  }, [addMessage, replaceWorkersFromRunStatus, updateWorker]);
 
   // ── Submit handler ─────────────────────────────────────────────────────────
   const handleSubmit = useCallback(async (input: string): Promise<void> => {
@@ -307,6 +379,7 @@ export function App({
             forceModel: currentModelRef.current.value !== 'auto'
               ? (currentModelRef.current.value as LLMProvider)
               : undefined,
+            isSkillInvocation: true,
           })) {
             if (abort.signal.aborted) break;
             handleChunk(chunk as Parameters<typeof handleChunk>[0], acc);
@@ -394,13 +467,12 @@ export function App({
     setStreaming('');
     setThinkingText('');
     setActiveTools([]);
+    setLiveStatus('');
     setStatus('idle');
     setTokenStats((p) => ({ ...p, elapsed: Date.now() - startMsRef.current }));
     abortRef.current = null;
     clearWorkers();
-    if (!abort.signal.aborted) {
-      // Inline reset so it doesn't depend on stale state
-    }
+    void abort;
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -431,15 +503,26 @@ export function App({
         </Box>
       )}
 
-      {/* ── Live streaming text ── */}
+      {/* ── Live status (ephemeral, never committed) ── */}
+      {liveStatus && status !== 'idle' && !streaming && agentWorkers.size === 0 && (
+        <Box marginTop={1} marginLeft={3}>
+          <Text color="cyan">◌ {liveStatus}</Text>
+        </Box>
+      )}
+
+      {/* ── Live streaming text — left bar, scales cleanly ── */}
       {streaming && (
         <Box
           flexDirection="column"
           marginTop={1}
           marginLeft={1}
-          borderStyle="round"
+          marginBottom={1}
+          paddingLeft={2}
+          borderStyle="single"
           borderColor={provider === 'gemini' ? 'green' : provider === 'ollama' ? 'magenta' : provider === 'openrouter' ? 'yellow' : 'blueBright'}
-          paddingX={1}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
         >
           <Box marginBottom={1}>
             <Text dimColor>✦ </Text>

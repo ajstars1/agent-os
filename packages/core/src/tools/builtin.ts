@@ -2,6 +2,7 @@ import { readFile, writeFile, readdir, stat } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, normalize, resolve as resolvePath, relative } from 'node:path';
+import { createHash } from 'node:crypto';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as diff from 'diff';
@@ -796,7 +797,50 @@ function buildEditPreview(filePath: string, oldString: string, newString: string
 
 // ─── Session-level permission state ──────────────────────────────────────────
 
-const SESSION_ALWAYS_ALLOW = new Set<string>();
+const SESSION_ALWAYS_ALLOW_TOOLS = new Set<string>();
+const SESSION_ALWAYS_ALLOW_EXACT = new Set<string>();
+
+function hashPermissionValue(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+
+function stablePermissionStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stablePermissionStringify).join(',')}]`;
+
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([key]) => key !== '_preview')
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${stablePermissionStringify(entryValue)}`).join(',')}}`;
+}
+
+export function buildPermissionMemoryKey(
+  toolName: string,
+  input: Record<string, unknown>,
+  preview: string,
+): string {
+  if (toolName === 'bash') {
+    const command = typeof input['command'] === 'string' ? input['command'] : preview;
+    return `bash:${hashPermissionValue(command)}`;
+  }
+
+  if (toolName === 'write_file') {
+    const path = typeof input['path'] === 'string' ? input['path'] : '';
+    const content = typeof input['content'] === 'string' ? input['content'] : '';
+    return `write_file:${path}:${hashPermissionValue(content)}`;
+  }
+
+  if (toolName === 'edit') {
+    const filePath = typeof input['file_path'] === 'string' ? input['file_path'] : '';
+    const oldString = typeof input['old_string'] === 'string' ? input['old_string'] : '';
+    const newString = typeof input['new_string'] === 'string' ? input['new_string'] : '';
+    const replaceAll = input['replace_all'] === true ? 'all' : 'one';
+    return `edit:${filePath}:${replaceAll}:${hashPermissionValue(oldString)}:${hashPermissionValue(newString)}`;
+  }
+
+  return `${toolName}:${hashPermissionValue(stablePermissionStringify(input) || preview)}`;
+}
 
 /**
  * Mutable permission callback — set at runtime by the CLI app after it has a
@@ -807,7 +851,8 @@ let _permissionCallback: PermissionCallback | undefined;
 /** Set or clear the active permission callback (call from CLI App on mount). */
 export function setPermissionCallback(cb: PermissionCallback | undefined): void {
   _permissionCallback = cb;
-  SESSION_ALWAYS_ALLOW.clear();
+  SESSION_ALWAYS_ALLOW_TOOLS.clear();
+  SESSION_ALWAYS_ALLOW_EXACT.clear();
 }
 
 async function checkPermission(
@@ -816,11 +861,18 @@ async function checkPermission(
   preview: string,
 ): Promise<boolean> {
   if (!_permissionCallback) return true;
-  if (SESSION_ALWAYS_ALLOW.has(toolName)) return true;
+  if (SESSION_ALWAYS_ALLOW_TOOLS.has(toolName)) return true;
+
+  const memoryKey = buildPermissionMemoryKey(toolName, input, preview);
+  if (SESSION_ALWAYS_ALLOW_EXACT.has(memoryKey)) return true;
 
   const decision = await _permissionCallback(toolName, { ...input, _preview: preview });
+  if (decision === 'remember') {
+    SESSION_ALWAYS_ALLOW_EXACT.add(memoryKey);
+    return true;
+  }
   if (decision === 'always') {
-    SESSION_ALWAYS_ALLOW.add(toolName);
+    SESSION_ALWAYS_ALLOW_TOOLS.add(toolName);
     return true;
   }
   return decision === 'allow';

@@ -1,6 +1,15 @@
 export { AgentEngine } from './engine.js';
 export type { EngineInput } from './engine.js';
 export { ClaudeClient } from './llm/claude.js';
+export {
+  claudeOAuthHeaders,
+  getClaudeCodeVersion,
+  hasClaudeAuthSync,
+  isClaudeOAuthToken,
+  readClaudeCodeCredentials,
+  resolveClaudeAuth,
+} from './llm/claude-code-auth.js';
+export type { ClaudeAuth } from './llm/claude-code-auth.js';
 export { GeminiClient } from './llm/gemini.js';
 export type { GeminiMessage } from './llm/gemini.js';
 export { LLMRouter } from './llm/router.js';
@@ -57,6 +66,7 @@ export type { CompressionResult } from './memory/context-compressor.js';
 import type { Config } from '@agent-os-core/shared';
 import { FeedbackStore as _FeedbackStore } from './memory/feedback-store.js';
 import { ClaudeClient } from './llm/claude.js';
+import { resolveClaudeAuth } from './llm/claude-code-auth.js';
 import { GeminiClient } from './llm/gemini.js';
 import { LLMRouter } from './llm/router.js';
 import { SQLiteMemoryStore } from './memory/sqlite.js';
@@ -129,7 +139,8 @@ export async function bootstrap(config: Config): Promise<BootstrapResult> {
     logger.warn({ err }, 'Failed to load MCP config');
   }
 
-  const claude = config.ANTHROPIC_API_KEY ? new ClaudeClient(config.ANTHROPIC_API_KEY) : null;
+  const claudeAuth = await resolveClaudeAuth(config.ANTHROPIC_API_KEY);
+  const claude = claudeAuth ? new ClaudeClient(claudeAuth) : null;
   const gemini = config.GOOGLE_API_KEY ? new GeminiClient(config.GOOGLE_API_KEY) : null;
   const router = new LLMRouter(gemini, config.DEFAULT_MODEL);
 
